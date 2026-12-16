@@ -160,7 +160,7 @@ For T3/Breedbase Wheat AgriSeq v2 uploads, use `target_manifests/T3_Wheat_AgSeqv
 
 ## High-Performance Computing (SCINet Ceres)
 
-SLURM-managed HPC environments (e.g., USDA SCINet Ceres) execute compute jobs in isolated shells on compute nodes. Environment configuration (`module purge`, `module load bcftools htslib miniconda3`, and conda activation) is embedded directly within the batch submission script rather than executed on the login node.
+SLURM-managed HPC environments (e.g., USDA SCINet Ceres) execute compute jobs in isolated shells on compute nodes. Environment configuration (`module purge`, `module load bcftools htslib miniconda`, and optional conda activation) is embedded directly within the batch submission script rather than executed on the login node.
 
 To run on Ceres:
 1. Edit input paths and SLURM parameters in `SCINet_submission_samples/example_ceres_quick_submission.slurm`.

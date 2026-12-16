@@ -42,6 +42,15 @@ WHEAT_ORDER = [f"Chr{g}{s}" for g in range(1, 8) for s in ("A", "B", "D")]
 # Build dictionary mapping canonical wheat chromosome name to sort rank index
 WHEAT_RANK = {c: i for i, c in enumerate(WHEAT_ORDER)}
 
+# Define canonical 17-field Torrent Variant Caller (TVC) FORMAT specification
+FULL_FORMAT_KEYS = [
+    "GT", "GQ", "DP", "FDP", "RO", "FRO", "AO", "FAO", "AF",
+    "SAR", "SAF", "SRF", "SRR", "FSAR", "FSAF", "FSRF", "FSRR",
+]
+
+# Define TVC FORMAT keys with VCF Number=A cardinality (one value per ALT allele)
+NUMBER_A_FORMAT_KEYS = {"AO", "FAO", "AF", "SAR", "SAF", "FSAR", "FSAF"}
+
 
 def natural_sort_key(s):
     """Sort key for natural alphanumeric string sorting (e.g. Chr2 before Chr10)."""
@@ -732,7 +741,7 @@ def cmd_project_sample(args):
             sample_calls[k].append(call_entry)
 
     # Define missing call representation depending on format mode
-    missing_call = "./." + ":." * (default_fmt_len - 1) if args.full_format else "./."
+    missing_call = "./." + ":." * (len(FULL_FORMAT_KEYS) - 1) if args.full_format else "./."
 
     # Initialize list to hold output column values for each target
     col_values = []
@@ -945,17 +954,57 @@ def cmd_project_sample(args):
                     # Append missing call representation
                     col_values.append(missing_call)
                 
-                # Emit full format fields with updated genotype
+                # Emit full format fields aligned strictly to canonical 17-field TVC schema
                 else:
                     
-                    # Create copy of sample subfields list
-                    sub_copy = list(sample_val)
+                    # Map raw FORMAT keys to raw sample subfield values
+                    raw_fmt_map = dict(zip(cand["fmt"], sample_val))
                     
-                    # Replace first subfield with projected genotype
-                    sub_copy[0] = gt_out
+                    # Determine 0-based target ALT slice index for Number=A FORMAT subfields
+                    alt_slice_idx = (
+                        int(call_type.split("_")[1]) - 1
+                        if call_type.startswith("ALT_")
+                        else 0
+                    )
+                    
+                    # Initialize list for strictly aligned output FORMAT subfield values
+                    aligned_vals = []
+                    
+                    # Populate each canonical FORMAT subfield in exact header order
+                    for fkey in FULL_FORMAT_KEYS:
+                        
+                        # Use projected genotype for GT field
+                        if fkey == "GT":
+                            
+                            # Append projected genotype token
+                            aligned_vals.append(gt_out)
+                        
+                        # Slice Number=A fields to the single canonical target ALT allele
+                        elif fkey in NUMBER_A_FORMAT_KEYS:
+                            
+                            # Fetch raw subfield value or missing dot
+                            fval = raw_fmt_map.get(fkey, ".")
+                            
+                            # Slice comma-separated multiallelic values to target ALT index
+                            if "," in fval:
+                                
+                                # Split comma-separated per-ALT values
+                                fparts = fval.split(",")
+                                
+                                # Select target ALT value if index is in bounds
+                                fval = fparts[alt_slice_idx] if alt_slice_idx < len(fparts) else "."
+                            
+                            # Append single-ALT value
+                            aligned_vals.append(fval)
+                        
+                        # Emit scalar Number=1 fields directly
+                        else:
+                            
+                            # Append scalar subfield value or missing dot
+                            aligned_vals.append(raw_fmt_map.get(fkey, "."))
                     
                     # Append colon-joined subfield string to column values
-                    col_values.append(":".join(sub_copy))
+                    col_values.append(":".join(aligned_vals))
 
         # Record marker ID if this sample was masked to missing due to off-target alleles
         if was_masked_offtarget:
@@ -1018,7 +1067,7 @@ def cmd_assemble_matrix(args):
         sample_files.append(f)
 
     # Define FORMAT column descriptor string based on format mode
-    fmt_string = "GT:GQ:DP:FDP:RO:FRO:AO:FAO:SAR:SAF:SRF:SRR" if args.full_format else "GT"
+    fmt_string = ":".join(FULL_FORMAT_KEYS) if args.full_format else "GT"
 
     # Load optional two-column contig rename map for output #CHROM column
     contig_map = load_contig_map(args.contig_map) if getattr(args, "contig_map", None) else {}

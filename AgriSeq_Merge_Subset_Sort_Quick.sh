@@ -866,19 +866,24 @@ HEADER_EOF
 # Check if full TVC FORMAT fields were requested
 if [ "$FULL_FORMAT" = true ]; then
 
-# Append full TVC FORMAT metadata header lines
+# Append full TVC FORMAT metadata header lines (17 canonical TVC fields)
 cat << 'FMT_EOF' >> "$VCF_HEADER"
 ##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype Quality">
 ##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Read Depth">
-##FORMAT=<ID=FDP,Number=1,Type=Integer,Description="Filtered Flow Depth">
+##FORMAT=<ID=FDP,Number=1,Type=Integer,Description="Flow Evaluator Read Depth">
 ##FORMAT=<ID=RO,Number=1,Type=Integer,Description="Reference Allele Observation Count">
-##FORMAT=<ID=FRO,Number=1,Type=Integer,Description="Filtered Reference Allele Observation Count">
+##FORMAT=<ID=FRO,Number=1,Type=Integer,Description="Flow Evaluator Reference Allele Observation Count">
 ##FORMAT=<ID=AO,Number=A,Type=Integer,Description="Alternate Allele Observation Count">
-##FORMAT=<ID=FAO,Number=A,Type=Integer,Description="Filtered Alternate Allele Observation Count">
+##FORMAT=<ID=FAO,Number=A,Type=Integer,Description="Flow Evaluator Alternate Allele Observation Count">
+##FORMAT=<ID=AF,Number=A,Type=Float,Description="Allele Frequency Based on Flow Evaluator Observation Counts">
 ##FORMAT=<ID=SAR,Number=A,Type=Integer,Description="Alternate Allele Observation Count on Reverse Strand">
 ##FORMAT=<ID=SAF,Number=A,Type=Integer,Description="Alternate Allele Observation Count on Forward Strand">
 ##FORMAT=<ID=SRF,Number=1,Type=Integer,Description="Reference Allele Observation Count on Forward Strand">
 ##FORMAT=<ID=SRR,Number=1,Type=Integer,Description="Reference Allele Observation Count on Reverse Strand">
+##FORMAT=<ID=FSAR,Number=A,Type=Integer,Description="Flow Evaluator Alternate Allele Observation Count on Reverse Strand">
+##FORMAT=<ID=FSAF,Number=A,Type=Integer,Description="Flow Evaluator Alternate Allele Observation Count on Forward Strand">
+##FORMAT=<ID=FSRF,Number=1,Type=Integer,Description="Flow Evaluator Reference Allele Observation Count on Forward Strand">
+##FORMAT=<ID=FSRR,Number=1,Type=Integer,Description="Flow Evaluator Reference Allele Observation Count on Reverse Strand">
 FMT_EOF
 
 # End of full format header append

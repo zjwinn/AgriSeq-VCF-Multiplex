@@ -30,9 +30,9 @@ module purge
 module load bcftools
 module load htslib
 
-# Method 2 (Alternative): Activate custom Conda environment on Ceres
-# module load miniconda3
-# conda activate agriseq_vcf_env
+# Method 2 (Alternative): Activate custom Conda environment via Ceres miniconda module
+# module load miniconda
+# source activate agriseq_vcf_env
 
 # Define input parameters (should be realpath of each input)
 INPUT_VCF="Multiplexed_AllSites.vcf.gz"
