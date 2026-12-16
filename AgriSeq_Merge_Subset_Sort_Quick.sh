@@ -527,6 +527,18 @@ TEMP_DIR=$(mktemp -d /tmp/agriseq_quick_XXXXXX)
 # Register trap handler to automatically remove the temporary directory upon script exit
 trap 'rm -rf "$TEMP_DIR"' EXIT
 
+# Ensure output VCF path ends with .gz for BGZF compression and CSI indexing
+if [[ "$OUTPUT_VCF" != *.gz ]]; then
+    
+    # Append .gz extension to prevent writing compressed bytes to an uncompressed filename
+    OUTPUT_VCF="${OUTPUT_VCF}.gz"
+    
+    # Print informational notice regarding appended extension
+    echo "Notice: Appending '.gz' extension to output VCF path for BGZF compression and CSI indexing -> $OUTPUT_VCF"
+
+# End of output extension check
+fi
+
 # Create parent directory for final output VCF if it does not already exist
 mkdir -p "$(dirname "$OUTPUT_VCF")"
 
@@ -805,8 +817,8 @@ export -f process_manifest_line
 # Attach numeric sample line index (NR) as 6th column to preserve order, ensuring inner_path is never empty
 awk -F'\t' -v OFS='\t' '{inner=($3=="" ? "-" : $3); print $1, $2, inner, $4, $5, NR}' "$INDEX_MANIFEST" > "$TEMP_DIR/indexed_manifest.tsv"
 
-# Execute parallel sample projections across worker threads using newline delimiter
-xargs -d '\n' -P "$NUM_THREADS" -I {} bash -c 'process_manifest_line "$@"' _ {} < "$TEMP_DIR/indexed_manifest.tsv"
+# Execute parallel sample projections using NUL-delimited xargs (portable across Linux GNU and macOS BSD)
+tr '\n' '\0' < "$TEMP_DIR/indexed_manifest.tsv" | xargs -0 -P "$NUM_THREADS" -I {} bash -c 'process_manifest_line "$@"' _ {}
 
 # Print blank line before step 4
 echo ""

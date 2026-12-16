@@ -110,6 +110,9 @@ MAP_FILE=""
 # Initialize the NON_NATIVE_PREFIX variable
 NON_NATIVE_PREFIX=""
 
+# Initialize the DEDUPLICATE_IDS flag to false
+DEDUPLICATE_IDS=false
+
 # Loop through all command line arguments
 while [[ "$#" -gt 0 ]]; do
     
@@ -288,11 +291,16 @@ if [ ! -d "$ZIP_DIR" ]; then
 # End of zip directory check
 fi
 
-# Sanity Check 3: Ensure python is installed and available in PATH
-if ! command -v python &> /dev/null; then
+# Sanity Check 3: Resolve python3 or python executable in PATH
+PYTHON_CMD=""
+if command -v python3 &> /dev/null; then
+    PYTHON_CMD="python3"
+elif command -v python &> /dev/null; then
+    PYTHON_CMD="python"
+else
     
     # Print an error message
-    echo "Error: 'python' is not installed or not available in your PATH."
+    echo "Error: Neither 'python3' nor 'python' is installed or available in your PATH."
     
     # Exit the script with an error code
     exit 1
@@ -398,7 +406,7 @@ else
     exit 1
 fi
 
-export FINAL_VCF_DIR REF_INDEX CONTIGS NON_NATIVE_PREFIX SCRIPT_DIR PY_RENAME_SCRIPT PATH
+export FINAL_VCF_DIR REF_INDEX CONTIGS NON_NATIVE_PREFIX SCRIPT_DIR PY_RENAME_SCRIPT PYTHON_CMD PATH
 
 process_vcf_worker() {
     vcf_file="$1"
@@ -406,18 +414,24 @@ process_vcf_worker() {
     parent_dir=$(basename "$(dirname "$vcf_file")")
     unique_base="${parent_dir}_${vcf_base}"
     
-    PY_CMD="python \"$PY_RENAME_SCRIPT\" --input \"$vcf_file\" --output \"$FINAL_VCF_DIR/$unique_base\" --ref-index \"$REF_INDEX\" --ref-contigs \"$CONTIGS\""
+    local py_args=(
+        "$PYTHON_CMD" "$PY_RENAME_SCRIPT"
+        --input "$vcf_file"
+        --output "$FINAL_VCF_DIR/$unique_base"
+        --ref-index "$REF_INDEX"
+        --ref-contigs "$CONTIGS"
+    )
     if [ -n "$NON_NATIVE_PREFIX" ]; then
-        PY_CMD="$PY_CMD --non-native-prefix \"$NON_NATIVE_PREFIX\""
+        py_args+=(--non-native-prefix "$NON_NATIVE_PREFIX")
     fi
-    eval "$PY_CMD"
+    "${py_args[@]}"
     bgzip -f "$FINAL_VCF_DIR/$unique_base"
     bcftools index -f -c "$FINAL_VCF_DIR/$unique_base.gz"
 }
 export -f process_vcf_worker
 
-# Process all extracted/staged VCFs in parallel
-find -L "$TEMP_UNZIP_DIR" -type f -name "*.vcf.gz" | xargs -P "$NUM_THREADS" -I {} bash -c 'process_vcf_worker "$@"' _ {}
+# Process all extracted/staged VCFs in parallel (NUL-delimited for space-safe Linux/macOS portability)
+find -L "$TEMP_UNZIP_DIR" -type f -name "*.vcf.gz" -print0 | xargs -0 -P "$NUM_THREADS" -I {} bash -c 'process_vcf_worker "$@"' _ {}
 
 # Print a message for the batch merging step
 echo "[4/5] Batch merging VCFs to avoid open-file limits..."

@@ -18,7 +18,7 @@ if [ ! -f "$REPO_DIR/AgriSeq_Merge_Subset_Sort_Quick.sh" ]; then
     echo "Error: AgriSeq_Merge_Subset_Sort_Quick.sh not found in $REPO_DIR."
     
     # Print advice to clone repository first
-    echo "Please ensure the repository is fully cloned: git clone https://github.com/<org>/AgriSeq-VCF-Multiplex.git"
+    echo "Please ensure the repository is fully cloned: git clone https://github.com/zjwinn/AgriSeq-VCF-Multiplex.git"
     
     # Exit with error status code 1
     exit 1
@@ -49,6 +49,9 @@ LINES_FILE="$REPO_DIR/example_inputs/example_lines_list.txt"
 
 # Set path to optional headless contig sort order text file (one contig per line)
 CONTIGS_FILE="$REPO_DIR/example_inputs/example_contigs_order.txt"
+
+# Set path to optional two-column contig rename map (uncomment for T3/Breedbase #CHROM naming)
+# CONTIG_MAP_FILE="$REPO_DIR/target_manifests/T3_Wheat_AgSeqv2_Contig_Map.txt"
 
 # Set path for final compressed and indexed output VCF
 OUTPUT_VCF="Multiplexed_Quick_Biallelic.vcf.gz"

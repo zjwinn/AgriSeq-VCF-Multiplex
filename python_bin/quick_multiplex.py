@@ -201,8 +201,8 @@ def cmd_index_samples(args):
     # Check if a sample mapping file was provided and exists on disk
     if args.map_file and os.path.exists(args.map_file):
         
-        # Open the sample mapping file for reading
-        with open(args.map_file, "r") as mf:
+        # Open the sample mapping file for reading (stripping optional UTF-8 BOM)
+        with open(args.map_file, "r", encoding="utf-8-sig") as mf:
             
             # Iterate through each line of the mapping file
             for line in mf:
@@ -231,8 +231,8 @@ def cmd_index_samples(args):
         # Create an empty set for target line names
         target_lines = set()
         
-        # Open the lines list file for reading
-        with open(args.lines_file, "r") as lf:
+        # Open the lines list file for reading (stripping optional UTF-8 BOM)
+        with open(args.lines_file, "r", encoding="utf-8-sig") as lf:
             
             # Iterate through each line of the lines list file
             for line in lf:
@@ -276,8 +276,8 @@ def cmd_index_samples(args):
     # Search for raw single-sample VCFs inside zip archives if zip directory provided
     if args.zip_dir and os.path.isdir(args.zip_dir):
         
-        # Iterate through all zip archives in sorted order
-        for zf_path in sorted(glob.glob(os.path.join(args.zip_dir, "*.zip"))):
+        # Iterate through all zip archives recursively in sorted order
+        for zf_path in sorted(glob.glob(os.path.join(args.zip_dir, "**", "*.zip"), recursive=True)):
             
             # Wrap archive inspection in exception handling block
             try:
@@ -425,8 +425,8 @@ def cmd_prepare_manifest(args):
     # Load optional two-column contig rename map if provided by user
     contig_map = load_contig_map(args.contig_map) if getattr(args, "contig_map", None) else {}
 
-    # Open target manifest file for reading
-    with open(args.manifest, "r") as f:
+    # Open target manifest file for reading (stripping optional UTF-8 BOM)
+    with open(args.manifest, "r", encoding="utf-8-sig") as f:
         
         # Read header line and strip newline characters
         hdr_line = f.readline().rstrip("\r\n")
@@ -692,25 +692,62 @@ def cmd_project_sample(args):
         # Split sample values string by colons
         sample_val = parts[9].split(":")
 
-        # Check INFO column for Torrent Variant Caller (TVC) hotspot attributes
+        # Check INFO column for Torrent Variant Caller (TVC) per-ALT hotspot attributes
         info_str = parts[7]
-        opos = None
-        oref = None
-        oalt = None
-        oid = None
+
+        # Initialize per-ALT TVC hotspot metadata lists
+        opos_list = []
+
+        # Initialize per-ALT TVC hotspot reference allele list
+        oref_list = []
+
+        # Initialize per-ALT TVC hotspot alternate allele list
+        oalt_list = []
+
+        # Initialize per-ALT TVC hotspot marker ID list
+        oid_list = []
+
+        # Parse comma-separated TVC hotspot INFO attributes if present
         if "OPOS=" in info_str:
+            
+            # Iterate through semicolon-delimited INFO tokens
             for token in info_str.split(";"):
+                
+                # Parse per-ALT original hotspot positions
                 if token.startswith("OPOS="):
-                    try:
-                        opos = int(token[5:])
-                    except ValueError:
-                        pass
+                    
+                    # Convert each comma-separated position token to integer or None
+                    for v in token[5:].split(","):
+                        
+                        # Safely cast position string to integer
+                        try:
+                            
+                            # Append integer hotspot coordinate
+                            opos_list.append(int(v))
+                        
+                        # Handle non-integer placeholder tokens
+                        except ValueError:
+                            
+                            # Append None placeholder to preserve ALT index alignment
+                            opos_list.append(None)
+                
+                # Parse per-ALT original reference alleles
                 elif token.startswith("OREF="):
-                    oref = token[5:].upper()
+                    
+                    # Split and uppercase comma-separated reference alleles
+                    oref_list = [v.upper() for v in token[5:].split(",")]
+                
+                # Parse per-ALT original alternate alleles
                 elif token.startswith("OALT="):
-                    oalt = token[5:].upper()
+                    
+                    # Split and uppercase comma-separated alternate alleles
+                    oalt_list = [v.upper() for v in token[5:].split(",")]
+                
+                # Parse per-ALT original marker IDs
                 elif token.startswith("OID="):
-                    oid = token[4:]
+                    
+                    # Split comma-separated marker IDs
+                    oid_list = token[4:].split(",")
 
         # Construct call entry dictionary
         call_entry = {
@@ -721,23 +758,52 @@ def cmd_project_sample(args):
             "fmt": fmt,
             "subfields": sample_val,
             "gt": sample_val[0] if sample_val else "./.",
-            "opos": opos,
-            "oref": oref,
-            "oalt": oalt,
-            "oid": oid,
+            "opos_list": opos_list,
+            "oref_list": oref_list,
+            "oalt_list": oalt_list,
+            "oid_list": oid_list,
         }
 
-        # Index by nominal coordinate, TVC hotspot OPOS, and minimal trimmed coordinates
+        # Index by nominal coordinate, per-ALT TVC hotspot OPOS, minimal trimmed coordinates, and bounded 5'-span
         coords_to_index = {(c, p)}
-        if opos is not None:
-            coords_to_index.add((c, opos))
+
+        # Add all valid per-ALT TVC hotspot coordinates
+        for op in opos_list:
+            
+            # Index valid integer hotspot coordinate
+            if op is not None:
+                
+                # Add hotspot coordinate tuple
+                coords_to_index.add((c, op))
+
+        # Add minimal parsimony trimmed coordinates for each ALT allele
         for alt in call_entry["alts"]:
+            
+            # Compute trimmed minimal coordinate and alleles
             tp, tr, ta = trim_minimal(p, ref, alt)
+            
+            # Add trimmed coordinate tuple
             coords_to_index.add((c, tp))
 
+        # Index covered reference positions for multi-base blocks (bounded to avoid huge deletions)
+        if 1 < len(ref) <= 200:
+            
+            # Add each position spanned by the reference allele block
+            for span_pos in range(p + 1, p + len(ref)):
+                
+                # Add spanned coordinate tuple
+                coords_to_index.add((c, span_pos))
+
+        # Register call entry under all indexed coordinates
         for k in coords_to_index:
+            
+            # Initialize candidate list for coordinate if not present
             if k not in sample_calls:
+                
+                # Create empty candidate list
                 sample_calls[k] = []
+            
+            # Append call entry to coordinate candidate list
             sample_calls[k].append(call_entry)
 
     # Define missing call representation depending on format mode
@@ -754,6 +820,9 @@ def cmd_project_sample(args):
         
         # Initialize target match variable
         target_match = None
+
+        # Initialize fallback missing candidate so ./. never shadows a called candidate at same coordinate
+        missing_fallback = None
 
         # Initialize flag tracking whether this locus was masked due to off-target alleles
         was_masked_offtarget = False
@@ -776,11 +845,26 @@ def cmd_project_sample(args):
                 # Extract candidate raw genotype string
                 raw_gt = cand["gt"]
 
-                # Check if call is homozygous reference
-                if raw_gt == "0/0":
+                # Extract per-ALT TVC hotspot metadata lists
+                c_opos = cand["opos_list"]
+
+                # Extract per-ALT TVC hotspot reference alleles list
+                c_oref = cand["oref_list"]
+
+                # Extract per-ALT TVC hotspot alternate alleles list
+                c_oalt = cand["oalt_list"]
+
+                # Check if call is homozygous reference (unphased or phased)
+                if raw_gt in ("0/0", "0|0"):
+                    
+                    # Check if any per-ALT hotspot metadata matches target coordinate and reference allele
+                    hotspot_ref_match = any(
+                        c_opos[i] == p and c_oref[i] == t_ref
+                        for i in range(min(len(c_opos), len(c_oref)))
+                    )
                     
                     # Verify reference allele matches target
-                    if cand_ref == t_ref or cand.get("oref") == t_ref:
+                    if cand_ref == t_ref or hotspot_ref_match:
                         target_match = ("0/0", cand)
                         break
                     if cand["p"] < p and cand_ref[p - cand["p"]:].startswith(t_ref):
@@ -793,18 +877,26 @@ def cmd_project_sample(args):
                         target_match = ("0/0", cand)
                         break
 
-                # Check if call is uncalled or missing
-                elif raw_gt in ("./.", "."):
+                # Check if call is uncalled or missing (save as fallback without aborting candidate scan)
+                elif raw_gt in ("./.", ".|.", "."):
                     
-                    # Set target match to missing
-                    target_match = ("./.", cand)
-                    break
+                    # Store first missing candidate as fallback only
+                    if missing_fallback is None:
+                        
+                        # Record missing candidate fallback
+                        missing_fallback = ("./.", cand)
+                    
+                    # Continue scanning remaining candidates for a valid called record
+                    continue
 
                 # Handle alternate allele calls
                 else:
                     
                     # Iterate through candidate alternate alleles with index
                     for alt_idx, alt in enumerate(alts, 1):
+                        
+                        # Compute 0-based index for parallel TVC hotspot arrays
+                        h_idx = alt_idx - 1
                         
                         # Check for exact string match with target alleles
                         if cand_ref == t_ref and alt == t_alt:
@@ -817,8 +909,15 @@ def cmd_project_sample(args):
                             target_match = (f"ALT_{alt_idx}", cand)
                             break
 
-                        # Check if TVC hotspot attributes match canonical target
-                        if cand.get("opos") == p and cand.get("oref") == t_ref and cand.get("oalt") == t_alt:
+                        # Check if per-ALT TVC hotspot attributes match canonical target at this exact alt_idx
+                        if (
+                            h_idx < len(c_opos)
+                            and h_idx < len(c_oref)
+                            and h_idx < len(c_oalt)
+                            and c_opos[h_idx] == p
+                            and c_oref[h_idx] == t_ref
+                            and c_oalt[h_idx] == t_alt
+                        ):
                             target_match = (f"ALT_{alt_idx}", cand)
                             break
 
@@ -840,7 +939,7 @@ def cmd_project_sample(args):
                         # Break candidate loop
                         break
 
-        # Handle loci with no matching candidate call
+        # Handle loci with no matching called candidate
         if target_match is None:
             
             # Check if any candidate at this coordinate had a non-missing called genotype
@@ -853,7 +952,7 @@ def cmd_project_sample(args):
                     raw_tokens = cand["gt"].replace("|", "/").split("/")
                     
                     # Flag as off-target masked if sample carried a called allele not matching target
-                    if cand["gt"] not in ("./.", ".") and any(tok != "." for tok in raw_tokens):
+                    if cand["gt"] not in ("./.", ".|.", ".") and any(tok != "." for tok in raw_tokens):
                         
                         # Record off-target masking event for this locus
                         was_masked_offtarget = True
@@ -861,7 +960,7 @@ def cmd_project_sample(args):
                         # Break candidate inspection loop
                         break
             
-            # Append missing call representation
+            # Use missing fallback if no off-target call was masked, otherwise append missing call
             col_values.append(missing_call)
 
         # Handle matched candidate call
@@ -1042,35 +1141,119 @@ def cmd_project_sample(args):
 # ==============================================================================
 def cmd_assemble_matrix(args):
     
-    # Initialize list to hold open sample file handles
-    sample_files = []
-
-    # Initialize list to hold sample column header names
-    sample_names = []
-
-    # Iterate through all sample column files by numeric index
-    for i in range(1, args.total_samples + 1):
-        
-        # Define path to sample column TSV file
-        cpath = os.path.join(args.cols_dir, f"col_{i}.tsv")
-        
-        # Open sample column file for reading
-        f = open(cpath, "r")
-        
-        # Read designated sample name from line 1
-        sname = f.readline().rstrip("\r\n")
-        
-        # Append sample name to header list
-        sample_names.append(sname)
-        
-        # Append file handle to active file list
-        sample_files.append(f)
+    # Define maximum simultaneous open sample file handles to stay safely under OS ulimit -n (e.g. 1024)
+    chunk_size = 250
 
     # Define FORMAT column descriptor string based on format mode
     fmt_string = ":".join(FULL_FORMAT_KEYS) if args.full_format else "GT"
 
+    # Define fallback missing call string matching active format mode
+    missing_fallback = "./." + ":." * (len(FULL_FORMAT_KEYS) - 1) if args.full_format else "./."
+
     # Load optional two-column contig rename map for output #CHROM column
     contig_map = load_contig_map(args.contig_map) if getattr(args, "contig_map", None) else {}
+
+    # Initialize list of paths to horizontal sample block files (either raw col files or merged chunks)
+    block_paths = []
+
+    # Initialize list of temporary chunk files created during chunked assembly for cleanup
+    temp_chunks = []
+
+    # Initialize list of all sample column header names
+    sample_names = []
+
+    # Check if total sample count fits within a single open-file batch
+    if args.total_samples <= chunk_size:
+        
+        # Use individual sample column files directly
+        for i in range(1, args.total_samples + 1):
+            
+            # Append individual column file path
+            block_paths.append(os.path.join(args.cols_dir, f"col_{i}.tsv"))
+
+    # Otherwise pre-join sample columns in bounded chunks to avoid OS open-file limits
+    else:
+        
+        # Initialize chunk index counter
+        chunk_idx = 0
+
+        # Iterate over sample indices in bounded increments of chunk_size
+        for start_i in range(1, args.total_samples + 1, chunk_size):
+            
+            # Increment chunk counter
+            chunk_idx += 1
+
+            # Determine inclusive end index for current chunk
+            end_i = min(start_i + chunk_size - 1, args.total_samples)
+
+            # Define temporary horizontal chunk file path
+            chunk_path = os.path.join(args.cols_dir, f"chunk_{chunk_idx}.tsv")
+
+            # Open only the sample column files belonging to the current chunk
+            chunk_handles = [
+                open(os.path.join(args.cols_dir, f"col_{i}.tsv"), "r")
+                for i in range(start_i, end_i + 1)
+            ]
+
+            # Write tab-joined horizontal rows for the current sample chunk
+            with open(chunk_path, "w") as ch_out:
+                
+                # Read and join header row of sample names for this chunk
+                chunk_headers = [fh.readline().rstrip("\r\n") for fh in chunk_handles]
+
+                # Write tab-delimited sample names header row
+                ch_out.write("\t".join(chunk_headers) + "\n")
+
+                # Stream target rows in lockstep across the current chunk
+                while True:
+                    
+                    # Read next line from first handle to check EOF
+                    first_line = chunk_handles[0].readline()
+
+                    # Stop streaming when end of column file is reached
+                    if not first_line:
+                        
+                        # Exit row streaming loop
+                        break
+
+                    # Collect formatted call values across all handles in this chunk
+                    vals = [first_line.rstrip("\r\n") or missing_fallback]
+
+                    # Append remaining handle values for current row
+                    for fh in chunk_handles[1:]:
+                        
+                        # Read and strip value from handle
+                        v = fh.readline().rstrip("\r\n")
+
+                        # Append value or format-matched missing call
+                        vals.append(v if v else missing_fallback)
+
+                    # Write tab-joined chunk row
+                    ch_out.write("\t".join(vals) + "\n")
+
+            # Close all handles for the completed chunk immediately
+            for fh in chunk_handles:
+                
+                # Close handle
+                fh.close()
+
+            # Register chunk file for final horizontal assembly
+            block_paths.append(chunk_path)
+
+            # Register chunk file for post-assembly cleanup
+            temp_chunks.append(chunk_path)
+
+    # Open bounded set of block file handles for final horizontal VCF assembly
+    block_handles = [open(bp, "r") for bp in block_paths]
+
+    # Collect ordered sample header names from block headers
+    for bh in block_handles:
+        
+        # Read sample name(s) header line from block file
+        hdr_chunk = bh.readline().rstrip("\r\n")
+
+        # Extend master sample names list
+        sample_names.extend(hdr_chunk.split("\t"))
 
     # Open canonical targets file and output matrix file
     with open(args.targets, "r") as tf, open(args.output, "w") as out_f:
@@ -1093,23 +1276,32 @@ def cmd_assemble_matrix(args):
             # Initialize VCF row with fixed standard metadata columns
             row = [out_c, p, m, r, a, ".", "PASS", ".", fmt_string]
             
-            # Read projected call from each open sample column file
-            for sf in sample_files:
+            # Read projected call block from each open block file handle
+            for bh in block_handles:
                 
-                # Read next call line from sample file
-                val = sf.readline().rstrip("\r\n")
+                # Read next call block line
+                val = bh.readline().rstrip("\r\n")
                 
-                # Append sample call or default missing value
-                row.append(val if val else "./.")
+                # Append call block or format-matched missing fallback
+                row.append(val if val else missing_fallback)
             
             # Write complete horizontal VCF row
             out_f.write("\t".join(row) + "\n")
 
-    # Close all sample column file handles
-    for sf in sample_files:
+    # Close all block file handles
+    for bh in block_handles:
         
-        # Close file handle
-        sf.close()
+        # Close block file handle
+        bh.close()
+
+    # Remove temporary chunk files if chunked assembly was used
+    for cp in temp_chunks:
+        
+        # Delete temporary chunk file safely
+        if os.path.exists(cp):
+            
+            # Unlink temporary chunk file
+            os.remove(cp)
 
 
 # ==============================================================================

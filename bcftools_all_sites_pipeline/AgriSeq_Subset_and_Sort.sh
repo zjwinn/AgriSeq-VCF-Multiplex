@@ -1015,11 +1015,11 @@ echo "[3/4] Sorting records in physical coordinate order for TASSEL GUI..."
 # Extract non-contig metadata header lines
 bcftools view -h "$SUBSET_TEMP_VCF" | grep -v '^##contig=' | grep -v '^#CHROM' > "$TEMP_DIR/new_header.txt"
 
-# Extract canonical chromosomes (Chr1..Chr7) sorted in natural order first
-bcftools view -h "$SUBSET_TEMP_VCF" | grep '^##contig=' | grep -E 'ID=(chr|Chr|CHR)[0-9]' | LC_ALL=C sort >> "$TEMP_DIR/new_header.txt" || true
+# Extract canonical chromosomes sorted in natural version order first (e.g., Chr2 before Chr10)
+bcftools view -h "$SUBSET_TEMP_VCF" | grep '^##contig=' | grep -E 'ID=(chr|Chr|CHR)[0-9]' | sort -V >> "$TEMP_DIR/new_header.txt" || true
 
-# Extract remaining non-native contigs sorted alphabetically
-bcftools view -h "$SUBSET_TEMP_VCF" | grep '^##contig=' | grep -v -E 'ID=(chr|Chr|CHR)[0-9]' | LC_ALL=C sort >> "$TEMP_DIR/new_header.txt" || true
+# Extract remaining non-native contigs sorted in natural version order
+bcftools view -h "$SUBSET_TEMP_VCF" | grep '^##contig=' | grep -v -E 'ID=(chr|Chr|CHR)[0-9]' | sort -V >> "$TEMP_DIR/new_header.txt" || true
 
 # Append the column header line
 bcftools view -h "$SUBSET_TEMP_VCF" | grep '^#CHROM' >> "$TEMP_DIR/new_header.txt"
@@ -1057,11 +1057,8 @@ if [[ "$OUTPUT_VCF" == *.gz ]]; then
     # Copy final compressed sorted VCF to destination
     cp -f "$SORTED_TEMP_VCF" "$OUTPUT_VCF"
     
-    # Generate CSI index for large chromosome coordinates
+    # Generate CSI index exclusively (Tabix .tbi is omitted due to >512 Mbp wheat chromosomes)
     bcftools index -f -c "$OUTPUT_VCF"
-    
-    # Generate Tabix TBI index for broad viewer compatibility
-    bcftools index -f -t "$OUTPUT_VCF" 2>/dev/null || true
     
 # Otherwise, if uncompressed output was requested
 else
@@ -1096,8 +1093,7 @@ echo ""
 echo "================================================================================"
 echo " Pipeline Complete!"
 echo " Final Output File:  $OUTPUT_VCF"
-if [ -f "$OUTPUT_VCF.csi" ]; then echo " CSI Index:          $OUTPUT_VCF.csi"; fi
-if [ -f "$OUTPUT_VCF.tbi" ]; then echo " Tabix Index:        $OUTPUT_VCF.tbi"; fi
+if [ -f "$OUTPUT_VCF.csi" ]; then echo " CSI Index:          $OUTPUT_VCF.csi (Tabix .tbi omitted due to >512 Mbp wheat chromosomes)"; fi
 if [ "$BIALLELIC_TARGETS" = true ] && [ -f "$QC_REPORT_FILE" ]; then echo " Biallelic QC File:  $QC_REPORT_FILE"; fi
 echo " Total Output Sites: $TOTAL_SITES"
 echo " Total Output Lines: $TOTAL_SAMPLES"
