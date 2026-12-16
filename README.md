@@ -4,7 +4,18 @@ A high-performance pipeline for multiplexing, subsetting, and standardizing targ
 
 ---
 
-## Rationale & Methodology
+## Available Workflows
+
+This repository provides two complementary pipelines depending on your downstream objective:
+
+| Workflow | Entry Point | Output Type | Recommended For |
+| :--- | :--- | :--- | :--- |
+| **1. Fast Manifest-Driven Multiplexing (Default)** | `AgriSeq_Merge_Subset_Sort_Quick.sh` | Strict canonical **biallelic** VCF 4.2 + `_qc.tsv` | T3/Breedbase upload, TASSEL, GAPIT, GWAS, standard genomic selection, high-throughput routine cohorts (~1 min for 1,440 samples). |
+| **2. All-Sites & Multiallelic Discovery (`bcftools`)** | `bcftools_all_sites_pipeline/` (`AgriSeq_Merger.sh` + `AgriSeq_Subset_and_Sort.sh`) | **All-sites** raw merged VCF and/or **multiallelic** target-subset VCF | Alien segment/introgression tracking, amplicon diversity studies, novel off-target variant discovery, and multiallelic MAS target inspection. |
+
+---
+
+## Rationale & Methodology (Workflow 1 — Quick Pipeline)
 
 Targeted amplicon sequencing panels assay predefined genomic loci with known reference and alternate alleles. Standard multi-sample variant merging utilities (e.g., `bcftools merge`) dynamically combine proximate variants across samples into unified coordinate intervals. When single samples contain flanking insertions, deletions, or off-target substitutions, this merging behavior introduces multiallelic expansion, coordinate window shifts, and multi-nucleotide padding across the entire cohort. Such artifacts disrupt variant nomenclature and lead to incompatibilities in downstream quantitative genetic software (e.g., TASSEL, GAPIT, Breedbase/T3).
 
@@ -52,6 +63,7 @@ conda activate agriseq_vcf_env
   [-m <sample_map>] \
   [-l <lines_list>] \
   [-c <contigs_file>] \
+  [-C <contig_map_file>] \
   [-f] \
   [-T <threads>]
 ```
@@ -67,6 +79,7 @@ conda activate agriseq_vcf_env
 | `-m, --map-file` | `<file>` | Two-column file mapping raw VCF sample barcode IDs to line names (`<barcode_id> <line_name>`). |
 | `-l, --lines` | `<file>` | Single-column file of line names to subset. If omitted, all discovered samples are included. |
 | `-c, --contigs` | `<file>` | Headless text file specifying contig sort order (one contig per line). Overrides default wheat order. |
+| `-C, --contig-map` | `<file>` | Two-column lookup file (`<old_contig> <new_contig>`) renaming `#CHROM` values in the output VCF (e.g., `target_manifests/T3_Wheat_AgSeqv2_Contig_Map.txt`). Unlisted contigs remain unchanged. |
 | `-f, --full-format` | *none* | Retain TVC FORMAT subfields (`GQ`, `DP`, `RO`, `AO`, etc.). Default is GT-only. |
 | `-T, --threads` | `<int>` | Worker threads for parallel execution (default: auto-detected CPU cores). |
 | `-h, --help` | *none* | Display help message and exit. |
@@ -116,6 +129,18 @@ Chr2A
 Chr7D
 ```
 
+### 5. Contig Rename Map (Optional)
+A 2-column tab- or whitespace-delimited lookup table (`<old_contig> <new_contig>`) for harmonizing output `#CHROM` names with external databases (such as T3/Breedbase) while keeping raw sample matching on canonical manifest names. Unlisted contigs remain unchanged:
+
+```text
+#OLD_CONTIG	NEW_CONTIG
+Chr1A	1A
+Chr1B	1B
+CHS21_U000000001	U
+```
+
+For T3/Breedbase Wheat AgriSeq v2 uploads, use `target_manifests/T3_Wheat_AgSeqv2_Contig_Map.txt`.
+
 ---
 
 ## Output Files
@@ -126,7 +151,9 @@ Chr7D
    - `#CHROM`, `POS`, `ID`, `REF`, `ALT`: Target locus metadata.
    - `TOTAL_SAMPLES`: Cohort sample size.
    - `HOM_REF_COUNT`, `HET_COUNT`, `HOM_ALT_COUNT`: Genotype call counts.
-   - `MISSING_COUNT`: Count of uncalled or masked off-target genotypes.
+   - `RAW_MISSING_COUNT`: Count of samples uncalled or absent (`./.`) in raw single-sample VCFs.
+   - `MASKED_OFFTARGET_COUNT`: Count of samples carrying a called off-target/secondary allele masked to `./.` during biallelic projection.
+   - `MISSING_COUNT`: Total missing genotypes (`RAW_MISSING_COUNT + MASKED_OFFTARGET_COUNT`).
    - `CALL_RATE`: Proportion of non-missing genotypes.
 
 ---
@@ -145,26 +172,61 @@ sbatch SCINet_submission_samples/example_ceres_quick_submission.slurm
 
 ---
 
+## Workflow 2: All-Sites & Multiallelic Discovery (`bcftools_all_sites_pipeline/`)
+
+When you need **every observed off-target site** (`Multiplexed_AllSites.vcf.gz`) or **multiallelic calls retained at target loci** (`Multiplexed_Multiallelic.vcf.gz`)—for example in diversity studies, alien segment detection, or inspecting multiallelic diagnostic MAS markers—use the supported two-step `bcftools` workflow in [`bcftools_all_sites_pipeline/`](bcftools_all_sites_pipeline/README.md):
+
+```bash
+# Step 1: Merge all sites and all observed variants across raw single-sample VCFs
+./bcftools_all_sites_pipeline/AgriSeq_Merger.sh \
+  --zip-dir "raw_zip_files" \
+  --ref-index "CHS21_OT" \
+  --contigs "Chr1A,Chr1B,Chr1D,Chr2A,Chr2B,Chr2D,Chr3A,Chr3B,Chr3D,Chr4A,Chr4B,Chr4D,Chr5A,Chr5B,Chr5D,Chr6A,Chr6B,Chr6D,Chr7A,Chr7B,Chr7D" \
+  --output "Multiplexed_AllSites.vcf.gz" \
+  --map-file "example_inputs/example_sample_map.txt" \
+  --non-native "OT" \
+  -d
+
+# Step 2 (Optional): Subset to target coordinates/IDs while preserving multiallelic ALT alleles (omit -b)
+./bcftools_all_sites_pipeline/AgriSeq_Subset_and_Sort.sh \
+  --input "Multiplexed_AllSites.vcf.gz" \
+  --output "Multiplexed_Multiallelic.vcf.gz" \
+  --targets "target_manifests/Wheat_AgSeqv2_Targets_Manifest.txt" \
+  --lines "example_inputs/example_lines_list.txt"
+```
+
+See [`bcftools_all_sites_pipeline/README.md`](bcftools_all_sites_pipeline/README.md) for full options and Ceres SLURM templates.
+
+---
+
 ## Repository Structure
 
 ```text
 AgriSeq-VCF-Multiplex/
-├── AgriSeq_Merge_Subset_Sort_Quick.sh        # Primary pipeline execution script
-├── python_bin/                               # Modular Python backend
+├── AgriSeq_Merge_Subset_Sort_Quick.sh        # Primary fast biallelic pipeline (Workflow 1)
+├── python_bin/                               # Modular Python backend for Quick pipeline
 │   └── quick_multiplex.py                    # Indexing, projection, assembly, and QC routines
+├── bcftools_all_sites_pipeline/              # Supported two-step bcftools workflow (Workflow 2)
+│   ├── AgriSeq_Merger.sh                     # All-sites, all-variants hierarchical bcftools merger
+│   ├── AgriSeq_Subset_and_Sort.sh            # Non-destructive multiallelic (or -b biallelic) subsetting
+│   ├── python_bin/                           # Marker renaming and biallelic standardization helpers
+│   ├── non_HPC_submission_samples/           # Local shell wrappers
+│   ├── SCINet_submission_samples/            # Ceres SLURM submission templates
+│   └── README.md                             # Workflow 2 documentation
 ├── conda_yml/                                # Environment configuration
 │   └── agriseq_vcf_env.yml                   # Conda package dependencies
-├── target_manifests/                         # Panel target manifests
-│   └── Wheat_AgSeqv2_Targets_Manifest.txt    # Canonical 3,999-marker wheat manifest
+├── target_manifests/                         # Panel target manifests & contig maps
+│   ├── Wheat_AgSeqv2_Targets_Manifest.txt    # Canonical 3,999-marker wheat manifest
+│   └── T3_Wheat_AgSeqv2_Contig_Map.txt       # Optional T3/Breedbase #CHROM rename map
 ├── example_inputs/                           # Example input templates
 │   ├── example_target_manifest.txt           # Sample manifest format
 │   ├── example_sample_map.txt                # Sample barcode-to-name mapping
 │   ├── example_lines_list.txt                # Sample filtering list
-│   └── example_contigs_order.txt             # Headless contig order file
-├── non_HPC_submission_samples/               # Workstation execution scripts
+│   ├── example_contigs_order.txt             # Headless contig order file
+│   └── example_contig_map.txt                # Example 2-column contig rename map
+├── non_HPC_submission_samples/               # Workstation execution scripts (Workflow 1)
 │   └── run_quick_example.sh                  # Local shell wrapper
-├── SCINet_submission_samples/                # Cluster submission scripts
+├── SCINet_submission_samples/                # Cluster submission scripts (Workflow 1)
 │   └── example_ceres_quick_submission.slurm  # SLURM submission template
-├── legacy_code/                              # Historical multi-step scripts (pre-manifest projection)
-└── README.md                                 # Documentation
+└── README.md                                 # Primary documentation
 ```

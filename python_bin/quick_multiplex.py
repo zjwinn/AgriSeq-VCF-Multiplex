@@ -81,6 +81,46 @@ def load_contig_order(contigs_path):
     return contigs
 
 
+def load_contig_map(map_path):
+    """Load two-column contig rename map (<old_contig> <new_contig>) from text file."""
+    
+    # Initialize dictionary mapping old contig names to output contig names
+    contig_map = {}
+
+    # Check if a contig map file path was provided and exists on disk
+    if not map_path or not os.path.isfile(map_path):
+        
+        # Return empty dictionary if no valid file was supplied
+        return contig_map
+
+    # Open contig rename map file for reading
+    with open(map_path, "r", encoding="utf-8-sig") as f:
+        
+        # Iterate through each line in the contig map file
+        for line in f:
+            
+            # Strip leading and trailing whitespace
+            s = line.strip()
+            
+            # Skip empty lines and comment/header lines starting with hash mark
+            if not s or s.startswith("#"):
+                
+                # Continue to next line
+                continue
+            
+            # Split line into whitespace- or tab-delimited tokens
+            parts = s.split()
+            
+            # Store mapping when at least two columns are present
+            if len(parts) >= 2:
+                
+                # Map original contig name to designated output contig name
+                contig_map[parts[0]] = parts[1]
+
+    # Return parsed contig rename dictionary
+    return contig_map
+
+
 def build_contig_rank(custom_contigs=None, seen_contigs=None):
     """Construct contig rank dictionary mapping contig names to sorting priorities."""
     
@@ -373,6 +413,9 @@ def cmd_prepare_manifest(args):
     # Load custom contig ordering from file if provided by user
     custom_contigs = load_contig_order(args.contigs_file) if getattr(args, "contigs_file", None) else []
 
+    # Load optional two-column contig rename map if provided by user
+    contig_map = load_contig_map(args.contig_map) if getattr(args, "contig_map", None) else {}
+
     # Open target manifest file for reading
     with open(args.manifest, "r") as f:
         
@@ -475,11 +518,32 @@ def cmd_prepare_manifest(args):
             # Write tab-delimited target record line
             out_t.write(f"{r[0]}\t{r[1]}\t{r[2]}\t{r[3]}\t{r[4]}\n")
 
-    # Order contigs with primary order contigs first (if seen in manifest)
-    ordered_contigs = [c for c in primary_order if c in seen_contigs]
+    # Resolve output contig names after optional contig remapping while preserving priority order
+    mapped_seen_contigs = {contig_map.get(c, c) for c in seen_contigs}
 
-    # Collect and naturally sort any extra contigs present in manifest but absent from primary rank
-    extra_contigs = sorted([c for c in seen_contigs if c not in contig_rank], key=natural_sort_key)
+    # Initialize list for deduplicated ordered output contigs
+    ordered_contigs = []
+
+    # Initialize set tracking output contigs already added
+    added_contigs = set()
+
+    # Map and append primary priority contigs first if present among output contigs
+    for c in primary_order:
+        
+        # Resolve mapped output contig name
+        mc = contig_map.get(c, c)
+        
+        # Add contig once if present in dataset and not already added
+        if mc in mapped_seen_contigs and mc not in added_contigs:
+            
+            # Append output contig name
+            ordered_contigs.append(mc)
+            
+            # Mark output contig as added
+            added_contigs.add(mc)
+
+    # Collect and naturally sort any remaining output contigs absent from primary rank
+    extra_contigs = sorted([c for c in mapped_seen_contigs if c not in added_contigs], key=natural_sort_key)
 
     # Append extra naturally sorted contigs to ordered contigs list
     ordered_contigs.extend(extra_contigs)
@@ -494,7 +558,22 @@ def cmd_prepare_manifest(args):
             out_c.write(c + "\n")
 
     # Print status message confirming validated target and contig counts
-    print(f"  -> Validated {len(sorted_records)} canonical manifest targets across {len(ordered_contigs)} contigs.")
+    if contig_map:
+        
+        # Count how many manifest contigs were remapped
+        remapped_count = sum(1 for c in seen_contigs if c in contig_map and contig_map[c] != c)
+        
+        # Print status message noting contig remapping
+        print(
+            f"  -> Validated {len(sorted_records)} canonical manifest targets across {len(seen_contigs)} raw contigs "
+            f"({remapped_count} remapped -> {len(ordered_contigs)} output contigs)."
+        )
+    
+    # Handle standard unmapped manifest status message
+    else:
+        
+        # Print standard target and contig count message
+        print(f"  -> Validated {len(sorted_records)} canonical manifest targets across {len(ordered_contigs)} contigs.")
 
 
 # ==============================================================================
@@ -658,11 +737,17 @@ def cmd_project_sample(args):
     # Initialize list to hold output column values for each target
     col_values = []
 
+    # Initialize list to record marker IDs masked due to off-target alleles
+    masked_offtarget_ids = []
+
     # Iterate through each canonical target locus in order
     for t_idx, (c, p, mid, t_ref, t_alt) in enumerate(targets):
         
         # Initialize target match variable
         target_match = None
+
+        # Initialize flag tracking whether this locus was masked due to off-target alleles
+        was_masked_offtarget = False
 
         # Check if sample contains any variant calls at this coordinate
         if (c, p) in sample_calls:
@@ -749,6 +834,24 @@ def cmd_project_sample(args):
         # Handle loci with no matching candidate call
         if target_match is None:
             
+            # Check if any candidate at this coordinate had a non-missing called genotype
+            if (c, p) in sample_calls:
+                
+                # Inspect candidates at this coordinate for called off-target genotypes
+                for cand in sample_calls[(c, p)]:
+                    
+                    # Extract raw genotype tokens
+                    raw_tokens = cand["gt"].replace("|", "/").split("/")
+                    
+                    # Flag as off-target masked if sample carried a called allele not matching target
+                    if cand["gt"] not in ("./.", ".") and any(tok != "." for tok in raw_tokens):
+                        
+                        # Record off-target masking event for this locus
+                        was_masked_offtarget = True
+                        
+                        # Break candidate inspection loop
+                        break
+            
             # Append missing call representation
             col_values.append(missing_call)
 
@@ -818,6 +921,12 @@ def cmd_project_sample(args):
                         # Break allele loop
                         break
 
+                # Check if genotype was invalidated by an off-target alternate allele
+                if not is_valid and any(a not in ("0", target_alt_idx, ".") for a in gt_alleles):
+                    
+                    # Record off-target masking event for this locus
+                    was_masked_offtarget = True
+
                 # Assign projected genotype string or mask to missing
                 gt_out = sep.join(new_alleles) if is_valid else f".{sep}."
 
@@ -848,6 +957,12 @@ def cmd_project_sample(args):
                     # Append colon-joined subfield string to column values
                     col_values.append(":".join(sub_copy))
 
+        # Record marker ID if this sample was masked to missing due to off-target alleles
+        if was_masked_offtarget:
+            
+            # Append masked marker ID to off-target tracking list
+            masked_offtarget_ids.append(mid)
+
     # Open output column file for writing
     with open(args.output, "w") as out_f:
         
@@ -859,6 +974,18 @@ def cmd_project_sample(args):
             
             # Write target value row
             out_f.write(val + "\n")
+
+    # Write per-sample off-target masked marker IDs sidecar if requested
+    if getattr(args, "masked_output", None):
+        
+        # Open off-target masked IDs sidecar file for writing
+        with open(args.masked_output, "w") as mf:
+            
+            # Iterate through masked marker IDs for this sample
+            for masked_mid in masked_offtarget_ids:
+                
+                # Write masked marker ID line
+                mf.write(masked_mid + "\n")
 
 
 # ==============================================================================
@@ -893,6 +1020,9 @@ def cmd_assemble_matrix(args):
     # Define FORMAT column descriptor string based on format mode
     fmt_string = "GT:GQ:DP:FDP:RO:FRO:AO:FAO:SAR:SAF:SRF:SRR" if args.full_format else "GT"
 
+    # Load optional two-column contig rename map for output #CHROM column
+    contig_map = load_contig_map(args.contig_map) if getattr(args, "contig_map", None) else {}
+
     # Open canonical targets file and output matrix file
     with open(args.targets, "r") as tf, open(args.output, "w") as out_f:
         
@@ -908,8 +1038,11 @@ def cmd_assemble_matrix(args):
             # Parse tab-delimited target locus fields
             c, p, m, r, a = tline.rstrip("\r\n").split("\t")
             
+            # Apply optional contig rename map while keeping unlisted contigs unchanged
+            out_c = contig_map.get(c, c)
+            
             # Initialize VCF row with fixed standard metadata columns
-            row = [c, p, m, r, a, ".", "PASS", ".", fmt_string]
+            row = [out_c, p, m, r, a, ".", "PASS", ".", fmt_string]
             
             # Read projected call from each open sample column file
             for sf in sample_files:
@@ -937,6 +1070,9 @@ def cmd_sort_vcf(args):
     
     # Load custom contig ordering from file if provided by user
     custom_contigs = load_contig_order(args.contigs_file) if getattr(args, "contigs_file", None) else []
+
+    # Load optional two-column contig rename map if provided by user
+    contig_map = load_contig_map(args.contig_map) if getattr(args, "contig_map", None) else {}
 
     # Open input VCF and output sorted VCF files
     with open(args.input, "r") as f_in, open(args.output, "w") as f_out:
@@ -986,6 +1122,30 @@ def cmd_sort_vcf(args):
 # ==============================================================================
 def cmd_generate_qc(args):
     
+    # Initialize dictionary mapping marker IDs to off-target masked sample counts
+    masked_offtarget_counts = {}
+
+    # Load per-sample off-target masked marker IDs if masked directory was provided
+    if getattr(args, "masked_dir", None) and os.path.isdir(args.masked_dir):
+        
+        # Iterate through all per-sample off-target masked sidecar files
+        for mpath in sorted(glob.glob(os.path.join(args.masked_dir, "masked_*.tsv"))):
+            
+            # Open sidecar file for reading
+            with open(mpath, "r") as mf:
+                
+                # Iterate through each masked marker ID line
+                for mline in mf:
+                    
+                    # Strip whitespace and line endings
+                    masked_mid = mline.strip()
+                    
+                    # Increment per-marker off-target masked counter if non-empty
+                    if masked_mid:
+                        
+                        # Tally masked count for this marker ID
+                        masked_offtarget_counts[masked_mid] = masked_offtarget_counts.get(masked_mid, 0) + 1
+
     # Initialize total homozygous reference call counter
     tot_hom_ref = 0
 
@@ -994,6 +1154,12 @@ def cmd_generate_qc(args):
 
     # Initialize total homozygous alternate call counter
     tot_hom_alt = 0
+
+    # Initialize total raw uncalled missing counter
+    tot_raw_missing = 0
+
+    # Initialize total off-target masked missing counter
+    tot_masked_offtarget = 0
 
     # Initialize total missing call counter
     tot_missing = 0
@@ -1009,7 +1175,8 @@ def cmd_generate_qc(args):
         
         # Write companion QC TSV header line
         qf.write(
-            "#CHROM\tPOS\tID\tREF\tALT\tTOTAL_SAMPLES\tHOM_REF_COUNT\tHET_COUNT\tHOM_ALT_COUNT\tMISSING_COUNT\tCALL_RATE\n"
+            "#CHROM\tPOS\tID\tREF\tALT\tTOTAL_SAMPLES\tHOM_REF_COUNT\tHET_COUNT\tHOM_ALT_COUNT\t"
+            "RAW_MISSING_COUNT\tMASKED_OFFTARGET_COUNT\tMISSING_COUNT\tCALL_RATE\n"
         )
 
         # Iterate through all lines in the sorted VCF
@@ -1075,6 +1242,12 @@ def cmd_generate_qc(args):
                     # Increment missing counter
                     missing += 1
 
+            # Resolve per-marker off-target masked count bounded by total missing count
+            masked_offtarget = min(masked_offtarget_counts.get(mid, 0), missing)
+
+            # Compute raw uncalled missing count by subtracting off-target masked count
+            raw_missing = missing - masked_offtarget
+
             # Accumulate global call counts
             tot_hom_ref += hr
 
@@ -1083,6 +1256,12 @@ def cmd_generate_qc(args):
 
             # Accumulate global homozygous alternate counts
             tot_hom_alt += ha
+
+            # Accumulate global raw uncalled missing counts
+            tot_raw_missing += raw_missing
+
+            # Accumulate global off-target masked missing counts
+            tot_masked_offtarget += masked_offtarget
 
             # Accumulate global missing counts
             tot_missing += missing
@@ -1097,7 +1276,10 @@ def cmd_generate_qc(args):
             call_rate = f"{(called / n_samples):.4f}" if n_samples > 0 else "0.0000"
 
             # Write marker audit row to companion QC report
-            qf.write(f"{chrom}\t{pos}\t{mid}\t{ref}\t{alt}\t{n_samples}\t{hr}\t{het}\t{ha}\t{missing}\t{call_rate}\n")
+            qf.write(
+                f"{chrom}\t{pos}\t{mid}\t{ref}\t{alt}\t{n_samples}\t{hr}\t{het}\t{ha}\t"
+                f"{raw_missing}\t{masked_offtarget}\t{missing}\t{call_rate}\n"
+            )
 
     # Compute overall total calls across all sites and samples
     total_calls = tot_hom_ref + tot_het + tot_hom_alt + tot_missing
@@ -1129,10 +1311,11 @@ def cmd_generate_qc(args):
     # Print total multiplexed samples count
     print(f" Total Samples   : {n_samples}")
 
-    # Print formatted genotype call counts
+    # Print formatted genotype call counts including raw vs off-target masked missing breakdown
     print(
         f" Genotype Counts : Hom-Ref(0/0)={tot_hom_ref:,} | Het(0/1)={tot_het:,} | "
-        f"Hom-Alt(1/1)={tot_hom_alt:,} | Missing(./.)={tot_missing:,}"
+        f"Hom-Alt(1/1)={tot_hom_alt:,} | Missing(./.)={tot_missing:,} "
+        f"(Raw={tot_raw_missing:,}, Masked-OffTarget={tot_masked_offtarget:,})"
     )
 
     # Check if total calls is greater than zero
@@ -1194,6 +1377,9 @@ def main():
     
     # Add argument for optional headless custom contigs sort order file
     p_man.add_argument("--contigs-file", default=None)
+
+    # Add argument for optional two-column contig rename map file
+    p_man.add_argument("--contig-map", default=None)
     
     # Set default execution function for prepare-manifest
     p_man.set_defaults(func=cmd_prepare_manifest)
@@ -1219,6 +1405,9 @@ def main():
     # Add argument for designated sample line name
     p_proj.add_argument("--line-name", required=True)
     
+    # Add argument for optional per-sample off-target masked marker IDs output file
+    p_proj.add_argument("--masked-output", default=None)
+
     # Add flag to retain full TVC FORMAT fields
     p_proj.add_argument("--full-format", action="store_true")
     
@@ -1242,6 +1431,9 @@ def main():
     
     # Add flag to retain full TVC FORMAT fields
     p_asm.add_argument("--full-format", action="store_true")
+
+    # Add argument for optional two-column contig rename map file
+    p_asm.add_argument("--contig-map", default=None)
     
     # Set default execution function for assemble-matrix
     p_asm.set_defaults(func=cmd_assemble_matrix)
@@ -1272,6 +1464,9 @@ def main():
     
     # Add argument for final compressed VCF path
     p_qc.add_argument("--final-vcf", required=True)
+
+    # Add argument for optional directory containing per-sample off-target masked sidecar files
+    p_qc.add_argument("--masked-dir", default=None)
     
     # Set default execution function for generate-qc
     p_qc.set_defaults(func=cmd_generate_qc)

@@ -98,6 +98,9 @@ function show_help {
     # Print optional contigs sort order file argument line
     echo "      [-c <contigs_order_file>] \\"
     
+    # Print optional contig rename map argument line
+    echo "      [-C <contig_map_file>] \\"
+    
     # Print optional full format retention argument line
     echo "      [-f] \\"
     
@@ -155,6 +158,12 @@ function show_help {
     # Print contigs order file detail line 1
     echo "                       (one contig per line). Overrides default wheat chromosome ordering."
     
+    # Print contig rename map flag title
+    echo "  -C, --contig-map     (Optional) Two-column lookup file renaming output VCF contigs"
+    
+    # Print contig rename map detail line 1
+    echo "                       (<old_contig> <new_contig>). Unlisted contigs remain unchanged."
+    
     # Print full format flag title
     echo "  -f, --full-format    (Optional) Retain deep TVC FORMAT fields (GQ, DP, RO, AO, etc.)."
     
@@ -202,6 +211,9 @@ LINES_FILE=""
 
 # Initialize variable for custom contig ordering text file
 CONTIGS_ORDER_FILE=""
+
+# Initialize variable for optional two-column contig rename map file
+CONTIG_MAP_FILE=""
 
 # Initialize flag for full TVC FORMAT retention to false (GT-only default)
 FULL_FORMAT=false
@@ -309,6 +321,18 @@ while [[ $# -gt 0 ]]; do
             shift 2
             
             # End contigs order file option case
+            ;;
+            
+        # Check for contig rename map file option flag
+        -C|--contig-map|--chrom-map)
+            
+            # Assign contig rename map file path from next argument
+            CONTIG_MAP_FILE="$2"
+            
+            # Shift past flag and value
+            shift 2
+            
+            # End contig rename map option case
             ;;
             
         # Check for full format retention option flag
@@ -434,6 +458,18 @@ if [ -n "$CONTIGS_ORDER_FILE" ] && [ ! -f "$CONTIGS_ORDER_FILE" ]; then
 # End of contigs order file check
 fi
 
+# Validate that the contig rename map file exists on disk if specified
+if [ -n "$CONTIG_MAP_FILE" ] && [ ! -f "$CONTIG_MAP_FILE" ]; then
+    
+    # Print error message indicating non-existent contig map file
+    echo "Error: Contig map file '$CONTIG_MAP_FILE' does not exist."
+    
+    # Exit script with error code 1
+    exit 1
+
+# End of contig map file check
+fi
+
 # Initialize python command variable
 PYTHON_CMD=""
 
@@ -532,6 +568,9 @@ echo " Lines File:      ${LINES_FILE:-None (keeping all discovered lines)}"
 
 # Print contig sort order configuration
 echo " Contig Order:    ${CONTIGS_ORDER_FILE:-Default (Wheat Chr1A..Chr7D / Natural)}"
+
+# Print contig rename map configuration
+echo " Contig Map:      ${CONTIG_MAP_FILE:-None (using canonical manifest contigs)}"
 
 # Print active FORMAT field extraction mode
 echo " FORMAT Mode:     $(if [ "$FULL_FORMAT" = true ]; then echo "Full TVC FORMAT"; else echo "GT-only"; fi)"
@@ -643,6 +682,15 @@ if [ -n "$CONTIGS_ORDER_FILE" ]; then
 # End of contigs order file argument append
 fi
 
+# Append contig-map argument if contig rename map file was provided
+if [ -n "$CONTIG_MAP_FILE" ]; then
+    
+    # Append --contig-map flag and path to command array
+    MAN_CMD+=(--contig-map "$CONTIG_MAP_FILE")
+
+# End of contig rename map argument append
+fi
+
 # Execute prepare-manifest subcommand to validate and sort target loci
 "${MAN_CMD[@]}"
 
@@ -700,6 +748,9 @@ process_single_sample_worker() {
     # Define path for single-column output file
     local col_output="$SAMPLE_COLS_DIR/col_${sample_idx}.tsv"
 
+    # Define path for per-sample off-target masked marker IDs sidecar file
+    local masked_output="$SAMPLE_COLS_DIR/masked_${sample_idx}.tsv"
+
     # Build command array for project-sample subcommand
     local PROJ_CMD=(
         "$PYTHON_CMD" "$PY_QUICK_SCRIPT" project-sample
@@ -708,6 +759,7 @@ process_single_sample_worker() {
         --inner "$inner_path"
         --targets "$TARGETS_CLEAN"
         --output "$col_output"
+        --masked-output "$masked_output"
         --line-name "$line_name"
     )
 
@@ -789,6 +841,15 @@ if [ "$FULL_FORMAT" = true ]; then
 # End of full format check
 fi
 
+# Check if contig rename map was provided
+if [ -n "$CONTIG_MAP_FILE" ]; then
+    
+    # Append --contig-map flag and path to assemble command array
+    ASM_CMD+=(--contig-map "$CONTIG_MAP_FILE")
+
+# End of contig rename map check
+fi
+
 # Execute assemble-matrix subcommand to join all sample columns
 "${ASM_CMD[@]}"
 
@@ -857,7 +918,8 @@ echo "  -> Computing companion QC audit statistics..."
 "$PYTHON_CMD" "$PY_QUICK_SCRIPT" generate-qc \
     --vcf "$VCF_SORTED_RAW" \
     --qc-output "$QC_REPORT_FILE" \
-    --final-vcf "$OUTPUT_VCF"
+    --final-vcf "$OUTPUT_VCF" \
+    --masked-dir "$SAMPLE_COLS_DIR"
 
 # Exit script successfully with code 0
 exit 0

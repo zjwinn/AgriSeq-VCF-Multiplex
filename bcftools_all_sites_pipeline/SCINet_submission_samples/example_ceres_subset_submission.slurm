@@ -15,13 +15,14 @@
 # Print start time and job details
 echo "Job started on $(hostname) at $(date)"
 
-# Determine repository root directory
-# (When run via sbatch, SLURM_SUBMIT_DIR preserves the directory where sbatch was called)
+# Determine repository root directory and bcftools pipeline directory
+# (Submit from repository root via: sbatch bcftools_all_sites_pipeline/SCINet_submission_samples/example_ceres_subset_submission.slurm)
 if [ -n "$SLURM_SUBMIT_DIR" ]; then
     REPO_DIR="$SLURM_SUBMIT_DIR"
 else
-    REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 fi
+PIPELINE_DIR="$REPO_DIR/bcftools_all_sites_pipeline"
 
 # Environment Configuration (Choose Method 1 or Method 2):
 # Method 1 (Recommended on Ceres): Use pre-installed cluster modules
@@ -34,15 +35,15 @@ module load htslib
 # conda activate agriseq_vcf_env
 
 # Define input parameters (should be realpath of each input)
-INPUT_VCF="Merged_Dataset.vcf.gz"
-OUTPUT_VCF="Subset_Filtered_Sorted.vcf.gz"
+INPUT_VCF="Multiplexed_AllSites.vcf.gz"
+OUTPUT_VCF="Multiplexed_Multiallelic.vcf.gz"
 TARGETS_FILE="$REPO_DIR/target_manifests/Wheat_AgSeqv2_Targets_Manifest.txt" # Or example: $REPO_DIR/example_inputs/example_target_manifest.txt
 LINES_FILE="$REPO_DIR/example_inputs/example_lines_list.txt"
 SORT_MEMORY="28g"
-BIALLELIC_FLAG="-b" # Set to "-b" for strict biallelic REF/ALT compliance (T3/Breedbase, GWAS, GS), or "" for non-destructive mode
+BIALLELIC_FLAG="" # Leave "" for non-destructive multiallelic target output, or set "-b" for strict biallelic standardization
 
 # Run the subsetting and sorting pipeline
-"$REPO_DIR/AgriSeq_Subset_and_Sort.sh" \
+"$PIPELINE_DIR/AgriSeq_Subset_and_Sort.sh" \
   --input "$INPUT_VCF" \
   --output "$OUTPUT_VCF" \
   --targets "$TARGETS_FILE" \
